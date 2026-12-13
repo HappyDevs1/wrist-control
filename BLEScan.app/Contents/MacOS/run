@@ -1,0 +1,12 @@
+#!/bin/bash
+# Launcher inside the .app bundle so macOS attributes Bluetooth access to a
+# bundle that declares NSBluetoothAlwaysUsageDescription, and shows the Allow
+# prompt instead of hard-aborting. Output goes to scan.log in the project dir.
+PROJ="/Users/user/dev/personal/volkano-hack"
+cd "$PROJ" || exit 1
+# First arg picks the script (scan.py or volkano.py); the rest are its args.
+SCRIPT="${1:-volkano.py}"; shift 2>/dev/null || true
+echo "=== run started $(date): $SCRIPT $* ===" > run.log
+"$PROJ/.venv/bin/python" -u "$PROJ/$SCRIPT" "$@" >> run.log 2>&1
+echo "=== run finished $(date) exit=$? ===" >> run.log
+/usr/bin/osascript -e 'display notification "BLE command finished — see run.log" with title "Volkano BLE"' >/dev/null 2>&1 || true
