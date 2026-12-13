@@ -92,11 +92,13 @@ class Watch:
 
     async def send(self, cmd: int, payload: bytes = b""):
         pkt = build_packet(cmd, payload)
-        print(f"  -> cmd {cmd}: {pkt.hex()}")
-        # Chunk to a conservative 20-byte GATT payload; the watch reassembles by length.
-        for i in range(0, len(pkt), 20):
-            await self.client.write_gatt_char(CHAR_DATA_OUT, pkt[i:i + 20], response=False)
-            await asyncio.sleep(0.03)
+        print(f"  -> cmd {cmd} ({len(pkt)} bytes): {pkt.hex()}")
+        # Fragment to the negotiated MTU (not a hardcoded 20) so a long packet goes
+        # in as few writes as possible; the watch reassembles by the length field.
+        chunk = max(20, getattr(self.client, "mtu_size", 23) - 3)
+        for i in range(0, len(pkt), chunk):
+            await self.client.write_gatt_char(CHAR_DATA_OUT, pkt[i:i + chunk], response=False)
+            await asyncio.sleep(0.02)
 
     async def close(self):
         try:
