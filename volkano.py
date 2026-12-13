@@ -25,6 +25,8 @@ import sys
 
 from bleak import BleakClient, BleakScanner
 
+import agent_bridge
+
 SERVICE = "0000feea-0000-1000-8000-00805f9b34fb"
 CHAR_DATA_OUT = "0000fee2-0000-1000-8000-00805f9b34fb"  # write (PC -> watch)
 CHAR_DATA_IN = "0000fee3-0000-1000-8000-00805f9b34fb"   # notify (watch -> PC)
@@ -249,6 +251,10 @@ async def cmd_control(args):
     print(f"Actions log: {args.log}")
 
     logf = open(args.log, "a")
+    actions_map = agent_bridge.load_actions(args.actions) if args.dispatch else None
+    if args.dispatch:
+        print(f"agent-cli wiring ON (bin {agent_bridge.AGENT_CLI}, "
+              f"target {'agent ' + args.agent if args.agent else 'focused agent'}).")
 
     async def worker():
         while True:
@@ -257,6 +263,13 @@ async def cmd_control(args):
             print(f"[{ts}] ACTION: {action}   (music key arg {arg})", flush=True)
             logf.write(json.dumps({"ts": time.time(), "action": action, "arg": arg}) + "\n")
             logf.flush()
+            if args.dispatch:
+                try:
+                    ok, detail = await asyncio.to_thread(
+                        agent_bridge.dispatch, action, args.agent, actions_map)
+                    print(f"          agent-cli: {'OK  ' if ok else 'FAIL'} {detail}", flush=True)
+                except Exception as e:
+                    print(f"          agent-cli error: {e}", flush=True)
             if args.haptic:
                 try:
                     await out(CMD_FIND_MY_WATCH)  # short buzz = "got it"
@@ -377,6 +390,10 @@ def main():
     c.add_argument("--log", default="actions.jsonl")
     c.add_argument("--haptic", action="store_true", default=True)
     c.add_argument("--no-haptic", dest="haptic", action="store_false")
+    c.add_argument("--dispatch", action="store_true", default=True, help="dispatch actions to agent-cli")
+    c.add_argument("--no-dispatch", dest="dispatch", action="store_false")
+    c.add_argument("--agent", default=None, help="agent-cli target (pane id / name); default = focused agent")
+    c.add_argument("--actions", default=None, help="JSON file overriding per-action prompt text")
     c.set_defaults(fn=cmd_control)
 
     args = ap.parse_args()
