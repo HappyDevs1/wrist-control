@@ -79,6 +79,22 @@ def resolve_target(agent: str | None) -> str | None:
     return agents[0].get("pane_id") if agents else None
 
 
+def send_prompt(text: str, agent: str | None = None, submit: bool = True) -> tuple[bool, str]:
+    """Send arbitrary prompt text to a agent-cli agent; optionally press Enter to submit."""
+    text = text.strip()
+    if not text:
+        return False, "empty prompt"
+    target = resolve_target(agent)
+    if not target:
+        return False, "no agent-cli agent available"
+    r1 = _run(["agent", "send", target, text])
+    ok = r1.returncode == 0
+    if submit:
+        r2 = _run(["pane", "send-keys", target, "Enter"])
+        ok = ok and r2.returncode == 0
+    return ok, f"{target} <- {text[:50]!r}{'…' if len(text) > 50 else ''}"
+
+
 def dispatch(action: str, agent: str | None = None, actions: dict | None = None) -> tuple[bool, str]:
     actions = actions or DEFAULT_ACTIONS
     target = resolve_target(agent)
