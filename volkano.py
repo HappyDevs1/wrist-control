@@ -19,6 +19,8 @@ runs this file with the args you pass to `open ... --args`.
 """
 import argparse
 import asyncio
+import json
+import time
 import sys
 
 from bleak import BleakClient, BleakScanner
@@ -29,6 +31,26 @@ CHAR_DATA_IN = "0000fee3-0000-1000-8000-00805f9b34fb"   # notify (watch -> PC)
 
 CMD_FIND_MY_WATCH = 97
 CMD_SEND_MESSAGE = 65
+
+# Commands the WATCH sends to us (on fee3) when you use its built-in screens.
+# These are our free input buttons — no firmware needed. From MoyoungConstants.
+INCOMING_CMDS = {
+    103: "PHONE_OPERATION", 102: "CAMERA_SHUTTER", 98: "FIND_MY_PHONE",
+    100: "WEATHER_CHANGE", 52: "TRAINING_HR", 55: "MOVEMENT_HR",
+    104: "MEASURE_DYNAMIC_HR", 105: "MEASURE_BP", 107: "MEASURE_SPO2",
+    109: "MEASURE_HR",
+}
+# Sub-argument for PHONE_OPERATION (cmd 103) — these are the music-remote keys.
+PHONE_OP_ARGS = {
+    0: "play/pause", 1: "prev", 2: "next", 3: "reject-call", 4: "vol-up",
+    5: "vol-down", 6: "play", 7: "pause", 12: "send-volume",
+}
+# Map each music-remote key to a factory action. prev/play-pause/next are the
+# three always-visible buttons; play and pause are the same physical key.
+ACTION_MAP = {
+    1: "REFINE", 2: "NEXT", 3: "STOP", 4: "VOL_UP", 5: "VOL_DOWN",
+    6: "ACCEPT", 7: "ACCEPT",
+}
 
 # MoYoung CMD_SEND_MESSAGE "type" byte — picks the app icon shown, text is the
 # same regardless. 0 renders as an incoming CALL ("<title> calling"); 11 is the
@@ -105,6 +127,156 @@ class Watch:
             await self.client.disconnect()
         except Exception:
             pass
+
+
+def decode_frames(buf: bytes):
+    """Yield (cmd, payload) for each MoYoung V2 frame in buf (watch -> PC)."""
+    i = 0
+    while i + 5 <= len(buf):
+        if buf[i] != 0xFE or buf[i + 1] != 0xEA:
+            i += 1
+            continue
+        length = ((buf[i + 2] & 0x1F) << 8) | buf[i + 3]
+        if length < 5 or i + length > len(buf):
+            break
+        yield buf[i + 4], bytes(buf[i + 5:i + length])
+        i += length
+
+
+def describe_frame(cmd: int, payload: bytes) -> str:
+    name = INCOMING_CMDS.get(cmd, f"cmd {cmd}")
+    if cmd == 103 and payload:
+        key = PHONE_OP_ARGS.get(payload[0], f"arg {payload[0]}")
+        return f"{name} -> {key}"
+    extra = f" payload={payload.hex()}" if payload else ""
+    return f"{name}{extra}"
+
+
+async def cmd_listen(args):
+    addr = await resolve(args.address)
+    if not addr:
+        return
+    buf = bytearray()
+
+    def on_notify(_c, data: bytearray):
+        buf.extend(data)
+        frames = list(decode_frames(bytes(buf)))
+        if frames:
+            buf.clear()
+        for cmd, payload in frames:
+            print(f"  BUTTON  {describe_frame(cmd, payload)}   (raw fe ea.. cmd={cmd} {payload.hex()})", flush=True)
+
+    client = BleakClient(addr, timeout=20.0)
+    await client.connect()
+    print(f"Connected: {client.is_connected}  (MTU {getattr(client, 'mtu_size', '?')})")
+    await client.start_notify(CHAR_DATA_IN, on_notify)
+
+    async def out(cmd, payload=b""):
+        await client.write_gatt_char(CHAR_DATA_OUT, build_packet(cmd, payload), response=False)
+        await asyncio.sleep(0.05)
+
+    # Prime a now-playing session so the watch's music-remote keys go live.
+    # CMD_SET_MUSIC_INFO (68): {0=track|1=artist, utf8}. CMD_SET_MUSIC_STATE (123): {playing?1:0}.
+    await out(68, bytes([0]) + b"Claude Factory")
+    await out(68, bytes([1]) + b"agent-cli")
+    await out(123, bytes([1]))
+    print("Primed music = playing.")
+    print(f"Listening {args.seconds:.0f}s — on the watch open the MUSIC remote and press "
+          f"play/pause, next, prev; also try the CAMERA shutter. Every press prints below.")
+    try:
+        await asyncio.sleep(args.seconds)
+    finally:
+        try:
+            await client.stop_notify(CHAR_DATA_IN)
+        except Exception:
+            pass
+        await client.disconnect()
+    print("Done listening.")
+
+
+async def cmd_control(args):
+    """Turn the watch's music-remote keys into factory actions (prev/play/next)."""
+    addr = await resolve(args.address)
+    if not addr:
+        return
+    actions: asyncio.Queue = asyncio.Queue()
+    last = {"arg": None, "t": 0.0}
+    buf = bytearray()
+
+    def on_notify(_c, data: bytearray):
+        buf.extend(data)
+        frames = list(decode_frames(bytes(buf)))
+        if frames:
+            buf.clear()
+        for cmd, payload in frames:
+            if cmd == 103 and payload:
+                arg = payload[0]
+                now = time.monotonic()
+                if arg == last["arg"] and now - last["t"] < args.debounce:
+                    last["t"] = now
+                    continue
+                last["arg"], last["t"] = arg, now
+                actions.put_nowait((ACTION_MAP.get(arg, f"KEY_{arg}"), arg))
+
+    client = BleakClient(addr, timeout=20.0)
+    await client.connect()
+    print(f"Connected: {client.is_connected}  (MTU {getattr(client, 'mtu_size', '?')})")
+    await client.start_notify(CHAR_DATA_IN, on_notify)
+
+    async def out(cmd, payload=b""):
+        await client.write_gatt_char(CHAR_DATA_OUT, build_packet(cmd, payload), response=False)
+        await asyncio.sleep(0.05)
+
+    async def prime():
+        await out(68, bytes([0]) + b"Claude Factory")
+        await out(68, bytes([1]) + b"agent-cli")
+        await out(123, bytes([1]))
+
+    await prime()
+
+    async def reprime():
+        # Re-send now-playing every few seconds so the music remote stays live
+        # whenever the watch's Music app is opened, regardless of timing.
+        while True:
+            await asyncio.sleep(3.0)
+            try:
+                await prime()
+            except Exception:
+                pass
+
+    print("Music primed (kept fresh). CONTROLLER LIVE. Open the watch's MUSIC app and press:")
+    print("   |<<  prev = REFINE      >||  play/pause = ACCEPT      >>|  next = NEXT")
+    print(f"Actions log: {args.log}")
+
+    logf = open(args.log, "a")
+
+    async def worker():
+        while True:
+            action, arg = await actions.get()
+            ts = time.strftime("%H:%M:%S")
+            print(f"[{ts}] ACTION: {action}   (music key arg {arg})", flush=True)
+            logf.write(json.dumps({"ts": time.time(), "action": action, "arg": arg}) + "\n")
+            logf.flush()
+            if args.haptic:
+                try:
+                    await out(CMD_FIND_MY_WATCH)  # short buzz = "got it"
+                except Exception:
+                    pass
+
+    w = asyncio.create_task(worker())
+    rp = asyncio.create_task(reprime())
+    try:
+        await asyncio.sleep(args.seconds)
+    finally:
+        w.cancel()
+        rp.cancel()
+        logf.close()
+        try:
+            await client.stop_notify(CHAR_DATA_IN)
+        except Exception:
+            pass
+        await client.disconnect()
+    print("Controller stopped.")
 
 
 async def resolve(address: str | None) -> str | None:
@@ -194,6 +366,18 @@ def main():
     n.add_argument("--body", default="")
     n.add_argument("--type", default="other", help="number or name: " + ", ".join(NOTIFICATION_TYPES))
     n.set_defaults(fn=cmd_notify)
+    l = sub.add_parser("listen")
+    l.add_argument("--address", default="AUTO")
+    l.add_argument("--seconds", type=float, default=60.0)
+    l.set_defaults(fn=cmd_listen)
+    c = sub.add_parser("control")
+    c.add_argument("--address", default="AUTO")
+    c.add_argument("--seconds", type=float, default=180.0)
+    c.add_argument("--debounce", type=float, default=0.5)
+    c.add_argument("--log", default="actions.jsonl")
+    c.add_argument("--haptic", action="store_true", default=True)
+    c.add_argument("--no-haptic", dest="haptic", action="store_false")
+    c.set_defaults(fn=cmd_control)
 
     args = ap.parse_args()
     try:
