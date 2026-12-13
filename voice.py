@@ -25,6 +25,7 @@ import os
 import time
 
 import agent_bridge
+import wristq
 
 HISTORY = os.path.expanduser(
     "~/Library/Application Support/Looped Whisper/history.json")
@@ -79,6 +80,9 @@ def main():
     ap.add_argument("--no-submit", dest="submit", action="store_false")
     ap.add_argument("--poll", type=float, default=0.5, help="history poll interval (s)")
     ap.add_argument("--history", default=HISTORY)
+    ap.add_argument("--wrist", action="store_true", default=True, help="show the transcript on the watch (via the controller's outbox)")
+    ap.add_argument("--no-wrist", dest="wrist", action="store_false")
+    ap.add_argument("--outbox", default=wristq.DEFAULT_OUTBOX, help="outbox file the running controller watches")
     args = ap.parse_args()
     wakes = args.wake or ["agent", "factory"]
 
@@ -114,6 +118,11 @@ def main():
                 print(f"[{ts}] wake word heard but no prompt after it — ignored.", flush=True)
                 continue
             print(f"[{ts}] VOICE -> agent-cli: {prompt!r}", flush=True)
+            if args.wrist:
+                try:
+                    wristq.enqueue("Heard", prompt, outbox=args.outbox)
+                except Exception as e:
+                    print(f"          (wrist enqueue failed: {e})", flush=True)
             ok, detail = agent_bridge.send_prompt(prompt, args.agent, submit=args.submit)
             print(f"          agent-cli: {'OK  ' if ok else 'FAIL'} {detail}", flush=True)
 

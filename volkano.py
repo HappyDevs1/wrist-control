@@ -226,8 +226,13 @@ async def cmd_control(args):
     await client.start_notify(CHAR_DATA_IN, on_notify)
 
     async def out(cmd, payload=b""):
-        await client.write_gatt_char(CHAR_DATA_OUT, build_packet(cmd, payload), response=False)
-        await asyncio.sleep(0.05)
+        pkt = build_packet(cmd, payload)
+        chunk = max(20, getattr(client, "mtu_size", 23) - 3)
+        for i in range(0, len(pkt), chunk):
+            await client.write_gatt_char(CHAR_DATA_OUT, pkt[i:i + chunk], response=False)
+            await asyncio.sleep(0.02)
+
+    state = {"quiet_until": 0.0}  # pause repriming briefly so a card isn't redrawn away
 
     async def prime():
         await out(68, bytes([0]) + b"Claude Factory")
@@ -238,9 +243,12 @@ async def cmd_control(args):
 
     async def reprime():
         # Re-send now-playing every few seconds so the music remote stays live
-        # whenever the watch's Music app is opened, regardless of timing.
+        # whenever the watch's Music app is opened, regardless of timing — but
+        # hold off right after a notification so the card stays on screen.
         while True:
             await asyncio.sleep(3.0)
+            if time.monotonic() < state["quiet_until"]:
+                continue
             try:
                 await prime()
             except Exception:
@@ -276,13 +284,44 @@ async def cmd_control(args):
                 except Exception:
                     pass
 
+    async def outbox_watcher():
+        # The controller owns the single BLE link, so other tools (voice.py) ask
+        # it to show text on the watch by appending JSON lines to args.outbox.
+        import os
+        path = args.outbox
+        seen = 0
+        if os.path.exists(path):  # ignore the backlog; only show new lines
+            seen = sum(1 for _ in open(path))
+        while True:
+            await asyncio.sleep(0.4)
+            try:
+                lines = open(path).read().splitlines()
+            except OSError:
+                continue
+            if len(lines) < seen:  # file was truncated/rotated
+                seen = 0
+            for line in lines[seen:]:
+                try:
+                    msg = json.loads(line)
+                except Exception:
+                    continue
+                title = str(msg.get("title", "Heard")).replace(":", ";")[:TITLE_MAX]
+                body = str(msg.get("body", ""))[:BODY_MAX]
+                mtype = NOTIFICATION_TYPES.get(str(msg.get("type", "other")).lower(), DEFAULT_MSG_TYPE)
+                state["quiet_until"] = time.monotonic() + 8.0  # keep the card up
+                await out(CMD_SEND_MESSAGE, bytes([mtype]) + (title + MSG_SEPARATOR + body).encode("utf-8"))
+                print(f"          wrist <- {title!r}: {body[:40]!r}", flush=True)
+            seen = len(lines)
+
     w = asyncio.create_task(worker())
     rp = asyncio.create_task(reprime())
+    ob = asyncio.create_task(outbox_watcher())
     try:
         await asyncio.sleep(args.seconds)
     finally:
         w.cancel()
         rp.cancel()
+        ob.cancel()
         logf.close()
         try:
             await client.stop_notify(CHAR_DATA_IN)
@@ -394,6 +433,7 @@ def main():
     c.add_argument("--no-dispatch", dest="dispatch", action="store_false")
     c.add_argument("--agent", default=None, help="agent-cli target (pane id / name); default = focused agent")
     c.add_argument("--actions", default=None, help="JSON file overriding per-action prompt text")
+    c.add_argument("--outbox", default="notify-queue.jsonl", help="JSONL file of {title,body} to show on the watch")
     c.set_defaults(fn=cmd_control)
 
     args = ap.parse_args()

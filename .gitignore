@@ -4,3 +4,4 @@ __pycache__/
 scan.log
 run.log
 actions.jsonl
+notify-queue.jsonl
