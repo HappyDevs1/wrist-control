@@ -30,11 +30,18 @@ CHAR_DATA_IN = "0000fee3-0000-1000-8000-00805f9b34fb"   # notify (watch -> PC)
 CMD_FIND_MY_WATCH = 97
 CMD_SEND_MESSAGE = 65
 
-# MoYoung message "type" byte. The watch shows an icon per type; the text is the
-# same regardless. 0 is a safe generic default; override with --type to explore.
-DEFAULT_MSG_TYPE = 0
-# Gadgetbridge notes the message is title + U+2080 + body.
-MSG_SEPARATOR = "₀"
+# MoYoung CMD_SEND_MESSAGE "type" byte — picks the app icon shown, text is the
+# same regardless. 0 renders as an incoming CALL ("<title> calling"); 11 is the
+# generic "other message" we want for transcripts.
+NOTIFICATION_TYPES = {
+    "call": 0, "sms": 1, "wechat": 2, "qq": 3, "facebook": 4, "twitter": 5,
+    "instagram": 6, "skype": 7, "whatsapp": 8, "line": 9, "kakao": 10, "other": 11,
+}
+DEFAULT_MSG_TYPE = 11  # "other" — a plain message, no app branding
+# Gadgetbridge's real sender splits title and body on the first colon, UTF-8.
+MSG_SEPARATOR = ":"
+TITLE_MAX = 32
+BODY_MAX = 512
 
 WATCH_NAME = "chroma"
 
@@ -154,11 +161,18 @@ async def cmd_notify(args):
     addr = await resolve(args.address)
     if not addr:
         return
-    text = args.title + MSG_SEPARATOR + args.body if args.body else args.title
-    payload = bytes([args.type & 0xFF]) + text.encode("utf-8")
+    msg_type = NOTIFICATION_TYPES.get(args.type.lower(), None) if not args.type.lstrip("-").isdigit() else int(args.type)
+    if msg_type is None:
+        print(f"Unknown type {args.type!r}. Use a number or one of: {', '.join(NOTIFICATION_TYPES)}")
+        return
+    # The watch splits the text on the first ':' into title and body, so a colon
+    # in the title would split in the wrong place — swap it for a semicolon.
+    title = args.title.replace(":", ";")[:TITLE_MAX]
+    text = title + MSG_SEPARATOR + args.body[:BODY_MAX]
+    payload = bytes([msg_type & 0xFF]) + text.encode("utf-8")
     w = await Watch.connect(addr)
     try:
-        print(f"Pushing message (type {args.type}, {len(text)} chars): {args.title!r} / {args.body!r}")
+        print(f"Pushing message (type {msg_type}, {len(text)} chars): {title!r} / {args.body!r}")
         await w.send(CMD_SEND_MESSAGE, payload)
         await asyncio.sleep(2.0)
     finally:
@@ -176,7 +190,7 @@ def main():
     n.add_argument("--address", default="AUTO")
     n.add_argument("--title", required=True)
     n.add_argument("--body", default="")
-    n.add_argument("--type", type=int, default=DEFAULT_MSG_TYPE)
+    n.add_argument("--type", default="other", help="number or name: " + ", ".join(NOTIFICATION_TYPES))
     n.set_defaults(fn=cmd_notify)
 
     args = ap.parse_args()
