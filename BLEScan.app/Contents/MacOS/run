@@ -2,7 +2,9 @@
 # Launcher inside the .app bundle so macOS attributes Bluetooth access to a
 # bundle that declares NSBluetoothAlwaysUsageDescription, and shows the Allow
 # prompt instead of hard-aborting. Output goes to scan.log in the project dir.
-PROJ="/Users/user/dev/personal/volkano-hack"
+# Derive the project dir from this launcher's own location (…/<proj>/BLEScan.app
+# /Contents/MacOS/run) so the bundle works wherever the repo is checked out.
+PROJ="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "$PROJ" || exit 1
 # First arg picks the script (scan.py or volkano.py); the rest are its args.
 SCRIPT="${1:-volkano.py}"; shift 2>/dev/null || true

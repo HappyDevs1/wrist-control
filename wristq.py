@@ -3,7 +3,7 @@
 Tiny helper to show text on the watch without owning the BLE link.
 
 The single BLE connection to the watch is held by `volkano.py control`. Any other
-tool (voice.py, a agent-cli hook, a cron job) asks it to display a card by appending
+tool (voice.py, an agent-cli hook, a cron job) asks it to display a card by appending
 one JSON line here; the controller's outbox watcher sends it over its link.
 
     import wristq
