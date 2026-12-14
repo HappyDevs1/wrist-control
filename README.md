@@ -1,4 +1,4 @@
-# volkano-hack
+# wrist-control
 
 Driving a **Volkano Chroma** smartwatch from a Mac over Bluetooth LE — the
 groundwork for "ship code from the wrist".
